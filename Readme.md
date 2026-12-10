@@ -13,6 +13,11 @@
 - ```./build_cmake.sh``` - 1. Tidy build && dirs build; 2. Build; 3. Unittest shunit2
 - ```./clean_cmake.sh``` - Tidy build && dirs
 
+This copy's `CMakeLists.txt` currently requires Clang >= 16 or GCC >= 13 (raised from the
+previous 14/11 floor to use `std::format`); see `guidance.md` for the reasoning. This is a
+template file shared across other projects, so treat the floor and sanitizer flags as owned
+elsewhere rather than authoritative here.
+
 
 ## Deps
 
@@ -22,15 +27,12 @@ Test OS ubuntu 24.04
 
 Optional:
 - shunit2 | https://github.com/kward/shunit2
-
-// experimental (commented)
-// - nlohmann-json3-dev | https://github.com/nlohmann/json
 ```
 
 
 ## Usage
 
-- See src/shared/argument_parser.h or bin/universe -h
+- See src/universe/argument_parser.h or bin/universe -h
 
 E.g:
 > Range = symbol
@@ -38,7 +40,7 @@ E.g:
 bin/universe  -s -r '60-62'
  <   =   >  
 ```
-- See unit/shunit2test.sh ; src/shared/argument_parser.h
+- See unit/shunit2test.sh ; src/universe/argument_parser.h
 
 
 The ranges of Unicode numbers to print can be specified in the following formats:
@@ -47,8 +49,16 @@ The ranges of Unicode numbers to print can be specified in the following formats
 - Range of numbers: e.g. 65-90 [0x41-0x43]
 - Comma-separated list of numbers and/or ranges: e.g. [65,67,70-75] [0x41,0x43,0x46-0x4B]
 
+The `[0xe2/0x81/0xb5]` form takes literal UTF-8 bytes (as `0xNN` tokens joined by `/`) and decodes
+them as a single code point; it can also be used as either end of a `-r` range, e.g.
+`0xc3/0xa2-0xc3/0xa9`.
 
-If `-ia` option is used, the input will be treated as a string instead of Unicode ranges.
+If `-ia` option is used, the input will be treated as a UTF-8 string instead of Unicode ranges,
+and is strictly validated — malformed or truncated UTF-8 is rejected with an error rather than
+silently substituted.
+
+Exactly one of `-r` or `-ia` is required, and at least one output format (`-s -d -x -t -u`) must
+be given.
 
 
 ## Resources
@@ -65,63 +75,36 @@ bin/universe -s   --main_delimiter_comma --block_delimiter_none -r "0x00A2-0x00A
 ```
 
 
-## Json
--  (// experimental (commented))
-```
- bin/universe -s -x -n --json  --main_delimiter_semicolon --block_delimiter_comma -ia 'Hello World'
-{
-    "arguments": "-s -x -n --json --main_delimiter_semicolon --block_delimiter_comma -ia Hello World",
-    "input": "Hello World",
-    "output": {
-        "decimals": "",
-        "hexadecimals": "0x48;0x65;0x6c;0x6c;0x6f;0x20;0x57;0x6f;0x72;0x6c;0x64;",
-        "symbols": "H;e;l;l;o; ;W;o;r;l;d;"
-    }
-}
-```
+## JSON output
+
+Not implemented. An earlier, unreachable, commented-out stub existed in `main.cpp` and has been
+removed; see `guidance.md` for a proposed real implementation using Poco::JSON.
 
 
 ## Test
 
-- Manually set unit tests.
-- May check for wrong expect, looks good tho.
+- `./shunit2_run.sh`, or `ctest --test-dir build` after configuring.
+- 25 automated cases in `unit/shunit2test.sh`: original positive-path behaviour, validation/error
+  paths, the UTF-8-byte-sequence and surrogate-pair fixes, and strict UTF-8 rejection for `-ia`.
 
+
+## Fuzzing
+
+Optional, off by default, Clang-only (libFuzzer):
 ```
-$ '/home/mmmm/Desktop/Universe/shunit2_run.sh' 
-test_print001
-TEST test_print001 PASSED: 
-DEBUG: Expected:
- <   =   >   
-DEBUG: Got:
- <   =   >   
-
-......
-
-TEST test_print014 PASSED: 
-DEBUG: Expected:
-;226,0xc3/0xa2,0x00e2,0x000000e2,â,;
-;225,0xc3/0xa1,0x00e1,0x000000e1,á,;
-;8308,0xe2/0x81/0xb4,0x2074,0x00002074,⁴,;
-;8309,0xe2/0x81/0xb5,0x2075,0x00002075,⁵,;
-DEBUG: Got:
-;226,0xc3/0xa2,0x00e2,0x000000e2,â,;
-;225,0xc3/0xa1,0x00e1,0x000000e1,á,;
-;8308,0xe2/0x81/0xb4,0x2074,0x00002074,⁴,;
-;8309,0xe2/0x81/0xb5,0x2075,0x00002075,⁵,;
-
-Ran 14 tests.
-
-OK
+cmake -S . -B build -DUSE_CLANG=ON -DENABLE_FUZZING=ON
+cmake --build build
+bin/fuzz_range_component -max_total_time=60
+bin/fuzz_range -max_total_time=60
+bin/fuzz_string -max_total_time=60
 ```
+Targets `parseCodePointComponent`, `printUnicodeRange`, and `printUnicodeString` directly. See
+`guidance.md` for what's already been run against them.
 
 
 ## Todo
 
-- Add input/output format variations?
-- decimal output check
-- Optimize output formatting?
-- Beauty code
-- Sec?
-- Range input for multi singles, currently not workign for range input e.g "0xc3/0xa2-0xc3/0xa9" ?
-- May rename "unicode_range.h" "unicode_string.h" and functions to better fit description?
-
+- Real JSON output (Poco::JSON), see `guidance.md`.
+- Split header-only logic into compiled translation units, see `guidance.md`.
+- Table-driven argument parser (currently a flat if/else chain), see `guidance.md`.
+- See `guidance.md` for the full list of outstanding issues and possible paths forward.

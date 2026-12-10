@@ -3,57 +3,74 @@
 
 #include <unicode/unistr.h>
 #include <unicode/ustream.h>
-#include <bitset>
-#include <iostream>
-#include <sstream>
-#include <string>
-#include <iomanip>
 
-inline void formatUnicodeChar(UChar32 ch, const std::bitset<8>& print_flags, std::string& output, char main_delimiter) {
-    if (print_flags.test(0)) {
-        output += std::to_string(static_cast<int32_t>(ch));
-        output += main_delimiter;
+#include <bitset>
+#include <cstdint>
+#include <format>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "print_flags.h"
+
+inline constexpr uint32_t kBmpMax = 0xFFFF;
+inline constexpr uint32_t kSupplementaryOffset = 0x10000;
+inline constexpr uint32_t kHighSurrogateBase = 0xD800;
+inline constexpr uint32_t kLowSurrogateBase = 0xDC00;
+inline constexpr uint32_t kLowTenBitMask = 0x3FF;
+
+inline void appendDelimiter(std::string& output, std::optional<char> delimiter) {
+    if (delimiter) {
+        output += *delimiter;
+    }
+}
+
+inline void formatUnicodeChar(UChar32 code_point, const std::bitset<8>& print_flags, std::string& output, std::optional<char> main_delimiter) {
+    if (print_flags.test(std::to_underlying(PrintFlag::decimal))) {
+        output += std::to_string(static_cast<int32_t>(code_point));
+        appendDelimiter(output, main_delimiter);
     }
 
-    if (print_flags.test(1)) {
-        std::ostringstream utf8_stream;
-        icu::UnicodeString singleChar(ch);
+    if (print_flags.test(std::to_underlying(PrintFlag::utf8))) {
+        const icu::UnicodeString singleChar(code_point);
         std::string utf8_str;
         singleChar.toUTF8String(utf8_str);
 
         bool first = true;
-        for (unsigned char c : utf8_str) {
+        for (const unsigned char byte : utf8_str) {
             if (!first) {
-                utf8_stream << "/";
+                output += '/';
             }
-            utf8_stream << "0x" << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(c);
+            output += std::format("0x{:02x}", byte);
             first = false;
         }
-
-        output += utf8_stream.str();
-        output += main_delimiter;
+        appendDelimiter(output, main_delimiter);
     }
 
-    if (print_flags.test(4)) {
-        std::ostringstream utf16_stream;
-        utf16_stream << "0x" << std::hex << std::setw(4) << std::setfill('0') << static_cast<uint16_t>(ch);
-        output += utf16_stream.str();
-        output += main_delimiter;
+    if (print_flags.test(std::to_underlying(PrintFlag::utf16))) {
+        const auto cp = static_cast<uint32_t>(code_point);
+        if (cp > kBmpMax) {
+            const uint32_t v = cp - kSupplementaryOffset;
+            const auto high = static_cast<uint16_t>(kHighSurrogateBase + (v >> 10));
+            const auto low = static_cast<uint16_t>(kLowSurrogateBase + (v & kLowTenBitMask));
+            output += std::format("0x{:04x}/0x{:04x}", high, low);
+        } else {
+            output += std::format("0x{:04x}", static_cast<uint16_t>(cp));
+        }
+        appendDelimiter(output, main_delimiter);
     }
 
-    if (print_flags.test(5)) {
-        std::ostringstream utf32_stream;
-        utf32_stream << "0x" << std::hex << std::setw(8) << std::setfill('0') << static_cast<uint32_t>(ch);
-        output += utf32_stream.str();
-        output += main_delimiter;
+    if (print_flags.test(std::to_underlying(PrintFlag::utf32))) {
+        output += std::format("0x{:08x}", static_cast<uint32_t>(code_point));
+        appendDelimiter(output, main_delimiter);
     }
 
-    if (print_flags.test(2)) {
-        icu::UnicodeString singleChar(ch);
+    if (print_flags.test(std::to_underlying(PrintFlag::symbol))) {
+        const icu::UnicodeString singleChar(code_point);
         std::string utf8_str;
         singleChar.toUTF8String(utf8_str);
         output += utf8_str;
-        output += main_delimiter;
+        appendDelimiter(output, main_delimiter);
     }
 }
 

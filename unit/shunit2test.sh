@@ -7,11 +7,11 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 RESET='\033[0m'
 
-local test_name="$1"
-local expected="$2"
-local output="$3"
-
 debug_assert_equals() {
+  local test_name="$1"
+  local expected="$2"
+  local output="$3"
+
   if [ "$output" != "$expected" ]; then
     echo "${RED}TEST $test FAILED: $test_name${RESET}"
     echo "DEBUG: Expected:"
@@ -131,7 +131,7 @@ test_print012 () {
 
 test_print013 () {
   test="test_print013"
-  output=$(bin/universe -s -x -u -t -d -n --main_delimiter_comma --block_delimiter_semicolon -r "0x200B,0x06D4,0x0DF4,0x2024,0x00B7,0xFF0E,0x02D9,0x02D7,0x0307,0x0323,0x00A0,0x002D,0xFF0F,0x002F,0x2030-0x2060,0x202A-0x203K,0x204")
+  output=$(bin/universe -s -x -u -t -d -n --main_delimiter_comma --block_delimiter_semicolon -r "0x200B,0x06D4,0x0DF4,0x2024,0x00B7,0xFF0E,0x02D9,0x02D7,0x0307,0x0323,0x00A0,0x002D,0xFF0F,0x002F,0x2030-0x2060,0x204")
   expected=";8203,0xe2/0x80/0x8b,0x200b,0x0000200b,​,;
 ;1748,0xdb/0x94,0x06d4,0x000006d4,۔,;
 ;3572,0xe0/0xb7/0xb4,0x0df4,0x00000df4,෴,;
@@ -200,13 +200,116 @@ test_print013 () {
   debug_assert_equals "test_print013" "$expected" "$output"
 }
 
-test_print013 () {
+test_print014 () {
   test="test_print014"
   output=$(bin/universe -s -x -u -t -d -n --main_delimiter_comma --block_delimiter_semicolon -r "0xe2/0x81/0xb0,0xe1/0x81/0xb2,0x2074,0x00002075")
-  expected=";226,0xc3/0xa2,0x00e2,0x000000e2,â,;
-;225,0xc3/0xa1,0x00e1,0x000000e1,á,;
+  expected=";8304,0xe2/0x81/0xb0,0x2070,0x00002070,⁰,;
+;4210,0xe1/0x81/0xb2,0x1072,0x00001072,ၲ,;
 ;8308,0xe2/0x81/0xb4,0x2074,0x00002074,⁴,;
 ;8309,0xe2/0x81/0xb5,0x2075,0x00002075,⁵,;"
 
   debug_assert_equals "test_print014" "$expected" "$output"
+}
+
+test_print015 () {
+  test="test_print015"
+  output=$(bin/universe -s -x -d -n --main_delimiter_comma --block_delimiter_semicolon -r "0xc3/0xa2-0xc3/0xa9")
+  expected=";226,0xc3/0xa2,â,;
+;227,0xc3/0xa3,ã,;
+;228,0xc3/0xa4,ä,;
+;229,0xc3/0xa5,å,;
+;230,0xc3/0xa6,æ,;
+;231,0xc3/0xa7,ç,;
+;232,0xc3/0xa8,è,;
+;233,0xc3/0xa9,é,;"
+
+  debug_assert_equals "test_print015" "$expected" "$output"
+}
+
+test_print016 () {
+  test="test_print016"
+  bin/universe -s -r "62-60" >/dev/null 2>/tmp/universe_test016_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test016_stderr)"
+  expected="1 Error: reversed range (start > end): 62-60"
+  debug_assert_equals "test_print016" "$expected" "$output"
+}
+
+test_print017 () {
+  test="test_print017"
+  bin/universe -s -r "0x110000" >/dev/null 2>/tmp/universe_test017_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test017_stderr)"
+  expected="1 Error: code point out of valid Unicode scalar range [0, 0x10FFFF] (excluding surrogates): 0x110000"
+  debug_assert_equals "test_print017" "$expected" "$output"
+}
+
+test_print018 () {
+  test="test_print018"
+  bin/universe -s -r "0xD800" >/dev/null 2>/tmp/universe_test018_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test018_stderr)"
+  expected="1 Error: code point out of valid Unicode scalar range [0, 0x10FFFF] (excluding surrogates): 0xD800"
+  debug_assert_equals "test_print018" "$expected" "$output"
+}
+
+test_print019 () {
+  test="test_print019"
+  bin/universe -s -r "0x41,junk" >/dev/null 2>/tmp/universe_test019_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test019_stderr)"
+  expected="1 Error: invalid numeric value: junk"
+  debug_assert_equals "test_print019" "$expected" "$output"
+}
+
+test_print020 () {
+  test="test_print020"
+  bin/universe -r "65" >/dev/null 2>/tmp/universe_test020_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test020_stderr)"
+  expected="1 Error: At least one output format is required (-s -d -x -t -u)."
+  debug_assert_equals "test_print020" "$expected" "$output"
+}
+
+test_print021 () {
+  test="test_print021"
+  bin/universe -s -r "65" -ia "A" >/dev/null 2>/tmp/universe_test021_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test021_stderr)"
+  expected="1 Error: -r/--range and -ia/--input-arg are mutually exclusive."
+  debug_assert_equals "test_print021" "$expected" "$output"
+}
+
+test_print022 () {
+  test="test_print022"
+  output=$(bin/universe -s -x -u -t -d -n --main_delimiter_comma --block_delimiter_semicolon -r "0x1F680")
+  expected=";128640,0xf0/0x9f/0x9a/0x80,0xd83d/0xde80,0x0001f680,🚀,;"
+  debug_assert_equals "test_print022" "$expected" "$output"
+}
+
+test_print023 () {
+  test="test_print023"
+  bad=$(/usr/bin/printf '\xff\xfe\x80\x80')
+  bin/universe -s -ia "$bad" >/dev/null 2>/tmp/universe_test023_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test023_stderr)"
+  expected="1 Error: Input contains invalid UTF-8 sequences."
+  debug_assert_equals "test_print023" "$expected" "$output"
+}
+
+test_print024 () {
+  test="test_print024"
+  trunc=$(/usr/bin/printf 'abc\xe2\x82')
+  bin/universe -s -ia "$trunc" >/dev/null 2>/tmp/universe_test024_stderr
+  status=$?
+  output="$status $(cat /tmp/universe_test024_stderr)"
+  expected="1 Error: Input contains invalid UTF-8 sequences."
+  debug_assert_equals "test_print024" "$expected" "$output"
+}
+
+test_print025 () {
+  test="test_print025"
+  output=$(bin/universe -s -d -ia "hello 🚀 world")
+  expected=" 104 h   101 e   108 l   108 l   111 o   32     128640 🚀   32     119 w   111 o   114 r   108 l   100 d   "
+  debug_assert_equals "test_print025" "$expected" "$output"
 }

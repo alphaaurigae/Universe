@@ -5,23 +5,100 @@
 #include <unicode/ustream.h>
 
 #include <bitset>
-#include <iostream>
+#include <charconv>
+#include <cstdint>
+#include <optional>
 #include <sstream>
-#include <locale>
-#include <regex>
 #include <stdexcept>
-#include <vector>
 #include <string>
-#include <iomanip>
+#include <string_view>
+#include <utility>
+#include <vector>
 
+#include "delimiters.h"
 #include "format_unicode_char.h"
+#include "print_flags.h"
 
+inline constexpr int32_t kMaxUnicodeCodePoint = 0x10FFFF;
+inline constexpr int32_t kSurrogateLow = 0xD800;
+inline constexpr int32_t kSurrogateHigh = 0xDFFF;
 
-inline bool isHex(const std::string& input) {
-    return input.substr(0, 2) == "0x" || input.substr(0, 2) == "0X";
+inline bool isHex(std::string_view input) noexcept {
+    return input.size() >= 2 && input[0] == '0' && (input[1] == 'x' || input[1] == 'X');
 }
 
-inline void printUnicodeRange(const std::vector<std::string>& ranges, std::bitset<8>& print_flags, std::string& output, char main_delimiter, char block_delimiter) {
+inline bool isValidCodePoint(int32_t code_point) noexcept {
+    return code_point >= 0 && code_point <= kMaxUnicodeCodePoint &&
+           (code_point < kSurrogateLow || code_point > kSurrogateHigh);
+}
+
+inline int32_t parseUtf8ByteSequence(std::string_view token) {
+    std::string bytes;
+    std::size_t pos = 0;
+
+    while (pos < token.size()) {
+        const std::size_t slash = token.find('/', pos);
+        const std::string_view byte_token = token.substr(pos, slash == std::string_view::npos ? std::string_view::npos : slash - pos);
+
+        if (!isHex(byte_token)) {
+            throw std::invalid_argument("invalid UTF-8 byte token (expected 0xNN): " + std::string(byte_token));
+        }
+
+        const std::string_view digits = byte_token.substr(2);
+        uint32_t byte_value = 0;
+        const auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), byte_value, 16);
+
+        if (ec != std::errc{} || ptr != digits.data() + digits.size() || byte_value > 0xFF) {
+            throw std::invalid_argument("invalid UTF-8 byte token: " + std::string(byte_token));
+        }
+
+        bytes.push_back(static_cast<char>(static_cast<unsigned char>(byte_value)));
+
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        pos = slash + 1;
+    }
+
+    if (bytes.empty()) {
+        throw std::invalid_argument("empty UTF-8 byte sequence");
+    }
+
+    const icu::UnicodeString decoded = icu::UnicodeString::fromUTF8(bytes);
+    if (decoded.isBogus() || decoded.countChar32() != 1) {
+        throw std::invalid_argument("UTF-8 byte sequence does not decode to exactly one code point: " + std::string(token));
+    }
+
+    return decoded.char32At(0);
+}
+
+inline int32_t parseCodePointComponent(std::string_view token) {
+    if (token.empty()) {
+        throw std::invalid_argument("empty code point component");
+    }
+
+    if (token.find('/') != std::string_view::npos) {
+        return parseUtf8ByteSequence(token);
+    }
+
+    const bool hex = isHex(token);
+    const std::string_view digits = hex ? token.substr(2) : token;
+
+    if (digits.empty()) {
+        throw std::invalid_argument("missing digits after '0x' prefix: " + std::string(token));
+    }
+
+    int32_t value = 0;
+    const auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), value, hex ? 16 : 10);
+
+    if (ec != std::errc{} || ptr != digits.data() + digits.size()) {
+        throw std::invalid_argument("invalid numeric value: " + std::string(token));
+    }
+
+    return value;
+}
+
+inline void printUnicodeRange(const std::vector<std::string>& ranges, const std::bitset<8>& print_flags, std::string& output, const Delimiters& delimiters) {
     output.clear();
 
     for (const auto& range : ranges) {
@@ -33,42 +110,35 @@ inline void printUnicodeRange(const std::vector<std::string>& ranges, std::bitse
             subranges.push_back(subrange);
         }
 
-        for (const auto& subrange : subranges) {
-            std::istringstream subrangeStream(subrange);
-            std::string start, end;
-            std::getline(subrangeStream, start, '-');
-            std::getline(subrangeStream, end);
+        for (const auto& sr : subranges) {
+            const std::size_t dash = sr.find('-');
+            const std::string_view start_token = dash == std::string::npos ? std::string_view(sr) : std::string_view(sr).substr(0, dash);
+            const std::string_view end_token = dash == std::string::npos ? start_token : std::string_view(sr).substr(dash + 1);
 
-            int32_t start_num = 0, end_num = 0;
-            try {
-                if (isHex(start)) {
-                    start_num = std::stoi(start.substr(2), nullptr, 16);
-                    end_num = end.empty() ? start_num : std::stoi(end.empty() ? start : end, nullptr, 16);
-                } else if (!std::regex_match(start, std::regex("[0-9]+"))) {
-                    std::cerr << "Error: Invalid input. The range should contain valid hexadecimal or code point values." << std::endl;
-                    return;
-                } else {
-                    start_num = std::stoi(start);
-                    end_num = end.empty() ? start_num : std::stoi(end);
+            const int32_t start_num = parseCodePointComponent(start_token);
+            const int32_t end_num = parseCodePointComponent(end_token);
+
+            if (start_num > end_num) {
+                throw std::invalid_argument("reversed range (start > end): " + sr);
+            }
+            if (!isValidCodePoint(start_num) || !isValidCodePoint(end_num)) {
+                throw std::invalid_argument("code point out of valid Unicode scalar range [0, 0x10FFFF] (excluding surrogates): " + sr);
+            }
+
+            for (int32_t char_num = start_num; char_num <= end_num; ++char_num) {
+                if (delimiters.block) {
+                    output += *delimiters.block;
                 }
 
-                for (int32_t char_num = start_num; char_num <= end_num; char_num++) {
-                    output += block_delimiter;
+                formatUnicodeChar(char_num, print_flags, output, delimiters.main);
 
-                    formatUnicodeChar(char_num, print_flags, output, main_delimiter);
-
-                    output += block_delimiter;
-
-                    if (print_flags.test(3)) {
-                        output += "\n";
-                    }
+                if (delimiters.block) {
+                    output += *delimiters.block;
                 }
-            } catch (const std::invalid_argument& e) {
-                std::cerr << "Error: Invalid number format in range." << std::endl;
-                return;
-            } catch (const std::out_of_range& e) {
-                std::cerr << "Error: Number out of range in range." << std::endl;
-                return;
+
+                if (print_flags.test(std::to_underlying(PrintFlag::newline))) {
+                    output += '\n';
+                }
             }
         }
     }

@@ -12,6 +12,24 @@ set(BIN1 "universe")
 # [add executeables here] main name definition
 
 
+# Compiler choice ---------------------------------------------------------------------------------------------------------------------------
+# Must run before project()/enable_language(CXX): CMake does not officially support
+# changing CMAKE_CXX_COMPILER after the CXX language has already been enabled.
+option(USE_CLANG "Clang as compiler instead of g++" ON)
+
+if(USE_CLANG)
+    find_program(CXX_COMPILER NAMES clang++-16 clang++-17 clang++-18 PATHS /usr/bin /usr/local/bin)
+else()
+    find_program(CXX_COMPILER NAMES g++-13 g++-14 PATHS /usr/bin /usr/local/bin)
+endif()
+
+if(NOT CXX_COMPILER)
+    message(FATAL_ERROR "Compiler not found! Please install Clang >= 16 or GCC >= 13.")
+endif()
+
+set(CMAKE_CXX_COMPILER ${CXX_COMPILER})
+
+
 project(${PROJECT_NAME} VERSION ${PROJECT_VERSION} LANGUAGES CXX)
 
 
@@ -19,61 +37,17 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
 
-# Compiler choice ---------------------------------------------------------------------------------------------------------------------------
-option(USE_CLANG "Clang as compiler instead of g++" ON)
-
-if(USE_CLANG)
-    find_program(CXX_COMPILER NAMES clang++-14 clang++-15 clang++-16 clang++-17 clang++-18 PATHS /usr/bin /usr/local/bin)
-else()
-    find_program(CXX_COMPILER NAMES g++-11 g++-12 g++-13 g++-14 PATHS /usr/bin /usr/local/bin)
-endif()
-
-
-if(NOT CXX_COMPILER)
-    message(FATAL_ERROR "Compiler not found! Please install Clang > 14 or GCC > 11.0 or higher.")
-endif()
-
-
-execute_process(
-    COMMAND ${CXX_COMPILER} --version
-    OUTPUT_VARIABLE COMPILER_VERSION_OUTPUT
-    ERROR_QUIET
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-
-string(REGEX MATCH "([0-9]+\\.[0-9]+)" COMPILER_VERSION ${COMPILER_VERSION_OUTPUT})
-
-
-if(USE_CLANG)
-    if(COMPILER_VERSION VERSION_LESS "14.0.0")
-        message(FATAL_ERROR "Compiler version Clang >= 14.0.0 is required, found version: ${COMPILER_VERSION}")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "16.0.0")
+        message(FATAL_ERROR "Compiler version Clang >= 16.0.0 is required, found version: ${CMAKE_CXX_COMPILER_VERSION}")
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "13.0.0")
+        message(FATAL_ERROR "Compiler version GCC >= 13.0.0 is required, found version: ${CMAKE_CXX_COMPILER_VERSION}")
     endif()
 else()
-    if(COMPILER_VERSION VERSION_LESS "11.0.0")
-        message(FATAL_ERROR "Compiler version GCC >= 11.0.0 is required, found version: ${COMPILER_VERSION}")
-    endif()
+    message(FATAL_ERROR "Unknown compiler detected: ${CMAKE_CXX_COMPILER_ID}")
 endif()
-
-
-execute_process(
-    COMMAND ${CXX_COMPILER} -v
-    OUTPUT_VARIABLE DETECT_COMPILER
-    ERROR_VARIABLE DETECT_COMPILER
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-
-if(DETECT_COMPILER MATCHES "clang")
-    set(CMAKE_CXX_COMPILER_ID "Clang")
-elseif(DETECT_COMPILER MATCHES "gcc")
-    set(CMAKE_CXX_COMPILER_ID "GNU")
-else()
-    message(FATAL_ERROR "Unknown compiler detected in: ${DETECT_COMPILER}")
-endif()
-
-
-set(CMAKE_CXX_COMPILER ${CXX_COMPILER})
 
 
 # Compiler flags main -----------------------------------------------------------------------------------------------------------------------
@@ -135,7 +109,6 @@ if(ENABLE_SANITIZERS)
         "builtin"
         "address"
         "leak"
-        "pointer-compare"
     )
 
     set(SANITIZER_FLAGS "")
@@ -153,14 +126,10 @@ if(ENABLE_SANITIZERS)
             "-fno-sanitize-address-use-odr-indicator"
             "-fno-sanitize-cfi-cross-dso"
         )
-
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         list(APPEND SANITIZER_FLAGS
-            #"-fsanitize=kernel-address"
             "-fno-sanitize-address-use-after-scope"
-            #"-fsanitize-address-use-odr-indicator"
             "-Wno-maybe-uninitialized"  # as, clang ignoring the warnings.
-            "-fsanitize=leak"
             "-fsanitize=bounds-strict"
             "-fsanitize=pointer-compare"
         )
@@ -231,12 +200,15 @@ include_directories(
 #find_package(OpenCV REQUIRED)
 
 
+find_package(ICU REQUIRED COMPONENTS uc i18n)
+
+
 # global
 set(LIBS_MAIN
 )
 set(LIBS_${BIN1}
-icuuc
-icui18n
+ICU::uc
+ICU::i18n
 )
 # [add executeables here] (lib linking as above eg bin1, 2 , 3 ...)
 
@@ -278,6 +250,32 @@ add_custom_target(my_clean
 )
 
 
+# Test ----------------------------------------------------------------------------------------------------------------------------------------
+enable_testing()
+add_test(NAME shunit2_${BIN1} COMMAND ${CMAKE_SOURCE_DIR}/shunit2_run.sh WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(shunit2_${BIN1} PROPERTIES DEPENDS ${BIN1})
+
+
+# Fuzzing (optional, isolated from the flags above) ------------------------------------------------------------------------------------------
+option(ENABLE_FUZZING "Build libFuzzer harnesses under fuzz/ (requires Clang)" OFF)
+if(ENABLE_FUZZING)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(STATUS "ENABLE_FUZZING requested but compiler is not Clang; skipping fuzz targets.")
+    else()
+        set(FUZZ_DIR ${CMAKE_SOURCE_DIR}/fuzz)
+        set(FUZZ_TARGETS fuzz_range_component fuzz_range fuzz_string)
+
+        foreach(FUZZ_TARGET ${FUZZ_TARGETS})
+            add_executable(${FUZZ_TARGET} ${FUZZ_DIR}/${FUZZ_TARGET}.cpp)
+            target_compile_options(${FUZZ_TARGET} PRIVATE -fsanitize=fuzzer,address,undefined -g -O1)
+            target_link_options(${FUZZ_TARGET} PRIVATE -fsanitize=fuzzer,address,undefined)
+            target_link_libraries(${FUZZ_TARGET} PRIVATE ICU::uc ICU::i18n)
+            set_target_properties(${FUZZ_TARGET} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${BIN_DIR})
+        endforeach()
+    endif()
+endif()
+
+
 # Print settings info (before build) --------------------------------------------------------------------------------------------------------
 message(STATUS "------------------------------------------------------------")
 #message(STATUS "Project: ${PROJECT_NAME} (Version: ${PROJECT_VERSION})")
@@ -315,11 +313,5 @@ message(STATUS "------------------------------------------------------------")
 message(STATUS "Build ${BIN1}: ${BUILD_${BIN1}}")
 # [add executeables here]
 message(STATUS "------------------------------------------------------------")
-#message(STATUS "Found OpenCV version: ${OpenCV_VERSION}")
-#message(STATUS "OpenCV_LIBS: ${OpenCV_LIBS}")
-#message(STATUS "OpenCV_INCLUDE_DIRS: ${OpenCV_INCLUDE_DIRS}")
+message(STATUS "Found ICU version: ${ICU_VERSION}")
 #message(STATUS "------------------------------------------------------------")
-
-
-
-

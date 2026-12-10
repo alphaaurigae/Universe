@@ -1,17 +1,22 @@
-
 #ifndef ARGUMENT_PARSER_H
 #define ARGUMENT_PARSER_H
 
-#include <bitset>
-#include <iostream>
-#include <string>
-#include <vector>
-#include <cstdlib>
 #include <algorithm>
+#include <array>
+#include <bitset>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "delimiters.h"
+#include "print_flags.h"
 
 inline void printHelpMenu() {
-    std::cout << "Usage: ./universe [OUPUT OPTIONS] [DELIMETER OPTIONS] [INPUT]\n\n"
+    std::cout << "Usage: ./universe [OUTPUT OPTIONS] [DELIMITER OPTIONS] [INPUT]\n\n"
               << "-h, --help      Show help menu.\n\n"
               << "Output print:\n"
               << "-s, --symbol    Unicode rendered Symbol\n"
@@ -21,8 +26,7 @@ inline void printHelpMenu() {
               << "-u, --utf32     Unicode utf-32 hexadecimal, prefix '0x'.\n\n"
               << "Output format (optionally):\n"
               << "-n, --newline   Each output in a new line.\n"
-              // << "-j, --json      (optionally) JSON format.\n\n"
-              << "Delimeter options:\n"
+              << "Delimiter options:\n"
               << " to separate main output e.g 0x101,e, \n"
               << "--main_delimiter_space   \n"
               << "--main_delimiter_none   \n"
@@ -39,7 +43,7 @@ inline void printHelpMenu() {
               << "The input can be one or more of the following formats:\n"
               << "For -r \n"
               << "1. Single (decimal) [65]\n"
-              << "2. Single (hexadecimal) [0x41] [0xe2/0x81/0xb5] [0x2074] [0x000000e2] , \n"
+              << "2. Single (hexadecimal) [0x41] [0xe2/0x81/0xb5] [0x2074] [0x000000e2]\n"
               << "3. Range of decimal code points [60-90]\n"
               << "4. Range of hexadecimal [0x41-0x5A]\n"
               << "5. Comma-separated list of decimal code points and/or ranges [65,70-75]\n"
@@ -61,9 +65,9 @@ inline void printHelpMenu() {
               << "./universe -s -n -x -ia \"foo bar barr fooo 1337\"\n\n"
               << "Info:\n"
               << "Default delimiter is space!\n"
-              << "For -r and -ia input as \"argument\" or 'argument' or in quotes or direct e.g -ia input\n";
+              << "For -r and -ia input as \"argument\" or 'argument' or in quotes or direct e.g -ia input\n"
+              << "Exactly one of -r or -ia is required, and at least one of -s -d -x -t -u.\n";
 }
-
 
 inline void parseCommandLineArgs(
     int argc,
@@ -73,8 +77,7 @@ inline void parseCommandLineArgs(
     std::bitset<8>& print_flags,
     bool& is_range,
     bool& is_input,
-    char& main_delimiter,
-    char& block_delimiter
+    Delimiters& delimiters
 ) {
     if (argc == 1) {
         printHelpMenu();
@@ -82,7 +85,7 @@ inline void parseCommandLineArgs(
     }
 
     for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
+        const std::string arg = argv[i];
         if (arg == "-h" || arg == "--help") {
             printHelpMenu();
             exit(0);
@@ -92,48 +95,72 @@ inline void parseCommandLineArgs(
             while (i < argc && argv[i][0] != '-') {
                 std::string range = argv[i];
                 std::replace(range.begin(), range.end(), ' ', ',');
-                ranges.push_back(range);
+                ranges.push_back(std::move(range));
                 i++;
             }
             i--;
         } else if (arg == "-d" || arg == "--dnum") {
-            print_flags.set(0);
+            print_flags.set(std::to_underlying(PrintFlag::decimal));
         } else if (arg == "-x" || arg == "--utf8") {
-            print_flags.set(1);
+            print_flags.set(std::to_underlying(PrintFlag::utf8));
         } else if (arg == "-t" || arg == "--utf16") {
-            print_flags.set(4);
+            print_flags.set(std::to_underlying(PrintFlag::utf16));
         } else if (arg == "-u" || arg == "--utf32") {
-            print_flags.set(5);
+            print_flags.set(std::to_underlying(PrintFlag::utf32));
         } else if (arg == "-s" || arg == "--symbol") {
-            print_flags.set(2);
+            print_flags.set(std::to_underlying(PrintFlag::symbol));
         } else if (arg == "-n" || arg == "--newline") {
-            print_flags.set(3);
+            print_flags.set(std::to_underlying(PrintFlag::newline));
         } else if (arg == "-ia" || arg == "--input-arg") {
             is_input = true;
             i++;
             if (i < argc) {
                 input = argv[i];
+            } else {
+                std::cerr << "Error: -ia/--input-arg requires a value.\n";
+                exit(1);
             }
         } else if (arg == "--main_delimiter_space") {
-            main_delimiter = ' ';
+            delimiters.main = ' ';
         } else if (arg == "--main_delimiter_none") {
-            main_delimiter = '\0';
+            delimiters.main = std::nullopt;
         } else if (arg == "--main_delimiter_comma") {
-            main_delimiter = ',';
+            delimiters.main = ',';
         } else if (arg == "--main_delimiter_semicolon") {
-            main_delimiter = ';';
+            delimiters.main = ';';
         } else if (arg == "--block_delimiter_space") {
-            block_delimiter = ' ';
+            delimiters.block = ' ';
         } else if (arg == "--block_delimiter_none") {
-            block_delimiter = '\0';
+            delimiters.block = std::nullopt;
         } else if (arg == "--block_delimiter_comma") {
-            block_delimiter = ',';
+            delimiters.block = ',';
         } else if (arg == "--block_delimiter_semicolon") {
-            block_delimiter = ';';
+            delimiters.block = ';';
         } else {
-            std::cerr << "Error: Invalid argument: " << arg << std::endl;
+            std::cerr << "Error: Invalid argument: " << arg << '\n';
             exit(1);
         }
+    }
+
+    if (is_range && is_input) {
+        std::cerr << "Error: -r/--range and -ia/--input-arg are mutually exclusive.\n";
+        exit(1);
+    }
+
+    if (!is_range && !is_input) {
+        std::cerr << "Error: One of -r/--range or -ia/--input-arg is required.\n";
+        exit(1);
+    }
+
+    static constexpr std::array<PrintFlag, 5> output_format_flags{
+        PrintFlag::decimal, PrintFlag::utf8, PrintFlag::symbol, PrintFlag::utf16, PrintFlag::utf32
+    };
+    const bool has_output_format = std::ranges::any_of(output_format_flags, [&print_flags](PrintFlag flag) {
+        return print_flags.test(std::to_underlying(flag));
+    });
+    if (!has_output_format) {
+        std::cerr << "Error: At least one output format is required (-s -d -x -t -u).\n";
+        exit(1);
     }
 }
 
